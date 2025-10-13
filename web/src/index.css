@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "BebasNeue";
+  src: url("/src/assets/fonts/BebasNeue-Regular.ttf") format("truetype");
+}
+
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+@theme {
+  --font-bn: "BebasNeue", sans-serif;
+
+  --color-foreground: #ff4d00;
+  --color-background-dark: #121212;
+  --color-background-light: #efefef;
+}
+
+:root {
+  background-color: var(--app-bg-light);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    background-color: var(--app-bg-dark);
+  }
+}
