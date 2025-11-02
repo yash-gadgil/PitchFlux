@@ -1,0 +1,55 @@
+services:
+  - type: pserv
+    name: pitchflux-redis
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile.redis
+    disk:
+      name: redis-data
+      mountPath: /data
+      sizeGB: 1
+
+  - type: web
+    name: pitchflux-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./app/Dockerfile
+    dockerCommand: gunicorn -w 4 -k gthread -b 0.0.0.0:$PORT --access-logfile - --error-logfile - app:app
+    disk:
+      name: uploads
+      mountPath: /data/uploads
+      sizeGB: 10
+    envVars:
+      - key: REDIS_URL
+        fromService:
+          name: pitchflux-redis
+          type: pserv
+          property: connectionString
+      - key: UPLOAD_DIR
+        value: ${UPLOAD_DIR:-/data/uploads}
+      - key: MAX_CONTENT_LENGTH
+        value: ${MAX_CONTENT_LENGTH:-26214400}
+      - key: FRONTEND_ORIGINS
+        value: ${FRONTEND_ORIGINS}
+      - key: SECRET_KEY
+        value: ${SECRET_KEY}
+    healthCheckPath: /health
+
+  - type: worker
+    name: pitchflux-worker
+    runtime: docker
+    plan: free
+    dockerfilePath: ./app/Dockerfile
+    dockerCommand: python worker.py
+    disk:
+      name: uploads-worker
+      mountPath: /data/uploads
+      sizeGB: 10
+    envVars:
+      - key: REDIS_URL
+        fromService:
+          name: pitchflux-redis
+          type: pserv
+          property: connectionString
+      - key: UPLOAD_DIR
+        value: ${UPLOAD_DIR:-/data/uploads}
