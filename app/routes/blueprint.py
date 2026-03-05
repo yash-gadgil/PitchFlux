@@ -1,7 +1,7 @@
-from flask import Blueprint, request, jsonify, send_file
 import uuid
 import os
-from werkzeug.utils import secure_filename
+from fastapi import APIRouter, UploadFile, File, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
 from rq import Queue
 from rq.job import Job
 from lib.redis_conn import redis_conn
@@ -10,91 +10,90 @@ from lib.rate_limiter import limiter
 from config import Config
 
 q = Queue(Config.RQ_QUEUE_NAME, connection=redis_conn)
-bp = Blueprint("api", __name__)
+router = APIRouter()
 
 UPLOAD_DIR = Config.UPLOAD_DIR
 ALLOWED_EXTENSIONS = Config.ALLOWED_EXTENSIONS
 
-def allowed_file(filename):
+
+def _safe_filename(filename: str) -> str:
+    filename = os.path.basename(filename)
+    return filename or 'upload'
+
+
+def allowed_file(filename: str) -> bool:
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
-@bp.get("/health")
-@limiter.exempt
+@router.get("/health")
 def health_check():
     try:
         redis_conn.ping()
-        return jsonify({
-            "status": "healthy",
-            "redis": "connected",
-            "upload_dir": UPLOAD_DIR
-        }), 200
+        return {"status": "healthy", "redis": "connected", "upload_dir": UPLOAD_DIR}
     except Exception as e:
-        return jsonify({
-            "status": "unhealthy",
-            "error": str(e)
-        }), 503
+        return JSONResponse({"status": "unhealthy", "error": str(e)}, status_code=503)
 
 
-@bp.post("/upload-audio")
+@router.post("/upload-audio", status_code=202)
 @limiter.limit(Config.RATELIMIT_UPLOAD)
-def analyze_audio():
-    f = request.files.get("file")
-    if not f:
-        return jsonify({"error": "no file"}), 400
-    
-    if not f.filename or not allowed_file(f.filename):
-        return jsonify({
-            "error": f"Invalid file type. Allowed types: {', '.join(ALLOWED_EXTENSIONS)}"
-        }), 400
-    
+async def analyze_audio(file: UploadFile = File(...)):
+    if not file.filename or not allowed_file(file.filename):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid file type. Allowed: {', '.join(ALLOWED_EXTENSIONS)}",
+        )
+
     job_id = uuid.uuid4().hex
-    
-    filename = secure_filename(f.filename or f"upload-{job_id}.webm")
+    filename = _safe_filename(file.filename)
     input_path = os.path.join(UPLOAD_DIR, f"{job_id}_input_{filename}")
 
-    f.save(input_path)
+    contents = await file.read()
+    with open(input_path, 'wb') as f:
+        f.write(contents)
+
     job = q.enqueue(process_audio_job, args=(input_path,), meta={"input_path": input_path})
 
-    return jsonify({"job_id": job.id}), 202
+    return {"job_id": job.id}
 
 
-@bp.get("/jobs/<job_id>")
-@limiter.exempt
-def job_status(job_id):
+@router.get("/jobs/{job_id}")
+def job_status(job_id: str):
     try:
         job = Job.fetch(job_id, connection=redis_conn)
     except Exception:
-        return jsonify({"error": "Job not found"}), 404
+        raise HTTPException(status_code=404, detail="Job not found")
 
-    status = job.get_status()
-    if status == 'queued':
+    rq_status = job.get_status()
+    if rq_status == 'queued':
         api_status = 'pending'
-    elif status == 'started':
+    elif rq_status == 'started':
         api_status = 'processing'
-    elif status == 'finished':
+    elif rq_status == 'finished':
         api_status = job.meta.get('status', 'done')
-    elif status == 'failed':
+    elif rq_status == 'failed':
         api_status = 'error'
     else:
-        api_status = status
+        api_status = rq_status
 
-    return jsonify({"status": api_status})
+    return {"status": api_status}
 
 
-@bp.get("/jobs/<job_id>/result")
-@limiter.exempt
-def job_result(job_id):
+@router.get("/jobs/{job_id}/result")
+def job_result(job_id: str):
     try:
         job = Job.fetch(job_id, connection=redis_conn)
     except Exception:
-        return jsonify({"error": "Job not found"}), 404
+        raise HTTPException(status_code=404, detail="Job not found")
 
     if job.get_status() != 'finished' and job.meta.get('status') != 'done':
-        return jsonify({"error": "Job not complete"}), 404
+        raise HTTPException(status_code=404, detail="Job not complete")
 
     result_path = job.meta.get('result_path')
     if not result_path or not os.path.exists(result_path):
-        return jsonify({"error": "Result not available"}), 404
+        raise HTTPException(status_code=404, detail="Result not available")
 
-    return send_file(result_path, mimetype='audio/wav', as_attachment=False, download_name=f'processed_{job_id}.wav')
+    return FileResponse(
+        result_path,
+        media_type='audio/wav',
+        headers={"Content-Disposition": f'inline; filename="processed_{job_id}.wav"'},
+    )

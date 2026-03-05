@@ -1,32 +1,25 @@
-from flask import Flask
-from flask_cors import CORS
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 from lib.rate_limiter import limiter
-from routes.blueprint import bp
+from routes.blueprint import router
 from config import Config
 
-def create_app():
-    config = Config()
-    
-    app = Flask(__name__)
-    app.config.from_object(config)
-    
-    limiter.init_app(app)
+config = Config()
+origins = [o.strip() for o in config.FRONTEND_ORIGINS.split(',') if o.strip()]
 
-    app.register_blueprint(bp)
-    
-    origins = [o.strip() for o in config.FRONTEND_ORIGINS.split(',') if o.strip()]
-    
-    CORS(
-        app,
-        resources={r"/*": {"origins": origins}},
-        supports_credentials=True,
-        allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
-        methods=["GET", "POST", "OPTIONS"],
-    )
-    
-    return app
+app = FastAPI()
 
-app = create_app()
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-if __name__ == "__main__":
-    app.run()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+)
+
+app.include_router(router)
