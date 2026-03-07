@@ -89,6 +89,26 @@ def quantize_to_scale(frequencies, root, scale_name):
     return quantized
 
 
+# ── BPM Detection ─────────────────────────────────────────────────────
+
+def detect_bpm(audio, sr):
+    """Detect tempo using librosa onset envelope."""
+    onset_env = librosa.onset.onset_strength(y=audio, sr=sr)
+    tempo = librosa.feature.tempo(onset_envelope=onset_env, sr=sr)
+    return float(tempo[0])
+
+
+def quantize_timing(segment_times, bpm, subdivision=4):
+    """Snap times to the nearest beat-grid subdivision (default 16th notes)."""
+    grid = 60.0 / bpm / subdivision
+    quantized = np.round(segment_times / grid) * grid
+    # ensure monotonically increasing
+    for i in range(1, len(quantized)):
+        if quantized[i] <= quantized[i - 1]:
+            quantized[i] = quantized[i - 1] + grid * 0.25
+    return quantized
+
+
 def extract_pitch(path: str):
     audio, sr = librosa.load(path, sr=25000, mono=True)
 
