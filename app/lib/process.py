@@ -1,11 +1,12 @@
 import librosa
 import crepe
-
 import numpy as np
 from scipy.signal import medfilt
 from scipy.interpolate import interp1d
 import scipy.io.wavfile as wavfile
 
+
+# ── Music Theory ──────────────────────────────────────────────────────
 
 NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 
@@ -109,12 +110,32 @@ def quantize_timing(segment_times, bpm, subdivision=4):
     return quantized
 
 
-def extract_pitch(path: str):
-    audio, sr = librosa.load(path, sr=25000, mono=True)
+# ── Pitch Extraction & Cleaning ──────────────────────────────────────
 
-    time, frequency, confidence, _ = crepe.predict(audio, sr, viterbi=True)
+# Quality presets trade speed against pitch-tracking accuracy.
+# 'tiny' is ~10x faster than 'full' and plenty accurate for clean humming.
+CREPE_CAPACITY = {
+    'fast':     'tiny',
+    'balanced': 'small',
+    'accurate': 'full',
+}
 
-    return time, frequency, confidence
+
+def extract_pitch(path: str, quality: str = 'fast'):
+    # CREPE resamples to 16 kHz internally, so load there directly.
+    audio, sr = librosa.load(path, sr=16000, mono=True)
+    capacity = CREPE_CAPACITY.get(quality, 'tiny')
+    # larger step + no viterbi in fast mode = far fewer frames to compute
+    step_size = 20 if quality == 'fast' else 10
+    time, frequency, confidence, _ = crepe.predict(
+        audio, sr,
+        model_capacity=capacity,
+        viterbi=(quality != 'fast'),
+        step_size=step_size,
+        verbose=0,
+    )
+    return time, frequency, confidence, audio, sr
+
 
 def remove_aggressive_spikes(time, frequency, confidence, conf_threshold=0.6, window_size=11):
     cleaned_freq = frequency.copy()
@@ -129,22 +150,19 @@ def remove_aggressive_spikes(time, frequency, confidence, conf_threshold=0.6, wi
         valid_freqs = cleaned_freq[valid_indices]
 
         log_freqs = 12 * np.log2(valid_freqs / 440.0)
-
         filtered_log = medfilt(log_freqs, kernel_size=window_size)
-
         diff_from_median = np.abs(log_freqs - filtered_log)
         outlier_threshold = 1.0
 
-        for i, (idx, is_outlier_value) in enumerate(zip(valid_indices, diff_from_median)):
-            if is_outlier_value > outlier_threshold:
-
+        for i, (idx, dev) in enumerate(zip(valid_indices, diff_from_median)):
+            if dev > outlier_threshold:
                 start_remove = max(0, idx - 2)
                 end_remove = min(len(cleaned_freq), idx + 3)
                 cleaned_freq[start_remove:end_remove] = np.nan
 
+    # remove short segments
     segments = []
     start_idx = None
-
     for i in range(len(cleaned_freq)):
         if not np.isnan(cleaned_freq[i]) and start_idx is None:
             start_idx = i
@@ -157,154 +175,203 @@ def remove_aggressive_spikes(time, frequency, confidence, conf_threshold=0.6, wi
         if end - start < 5:
             cleaned_freq[start:end] = np.nan
 
+    # interpolate small gaps
     valid_mask = ~np.isnan(cleaned_freq)
     if np.sum(valid_mask) > 1:
         valid_times = time[valid_mask]
         valid_freqs = cleaned_freq[valid_mask]
-
         interpolator = interp1d(valid_times, valid_freqs, kind='linear', bounds_error=False, fill_value=np.nan)
 
         for i in range(len(cleaned_freq)):
             if np.isnan(cleaned_freq[i]):
-
                 prev_valid = np.where(valid_mask[:i])[0]
-                next_valid = np.where(valid_mask[i+1:])[0]
-
+                next_valid = np.where(valid_mask[i + 1:])[0]
                 if len(prev_valid) > 0 and len(next_valid) > 0:
                     prev_idx = prev_valid[-1]
                     next_idx = i + 1 + next_valid[0]
-
-                    gap_duration = time[next_idx] - time[prev_idx]
-
-                    if gap_duration < 0.15:
+                    if time[next_idx] - time[prev_idx] < 0.15:
                         cleaned_freq[i] = interpolator(time[i])
 
+    # octave-jump correction
     for i in range(1, len(cleaned_freq) - 1):
-        if not np.isnan(cleaned_freq[i]) and not np.isnan(cleaned_freq[i-1]) and not np.isnan(cleaned_freq[i+1]):
-            if cleaned_freq[i] > 0 and cleaned_freq[i-1] > 0 and cleaned_freq[i+1] > 0:
-
-                jump_from_prev = abs(12 * np.log2(cleaned_freq[i] / cleaned_freq[i-1]))
-                jump_to_next = abs(12 * np.log2(cleaned_freq[i+1] / cleaned_freq[i]))
-
-                if jump_from_prev > 2 and jump_to_next > 2:
+        a, b, c = cleaned_freq[i - 1], cleaned_freq[i], cleaned_freq[i + 1]
+        if not np.isnan(b) and not np.isnan(a) and not np.isnan(c):
+            if a > 0 and b > 0 and c > 0:
+                j1 = abs(12 * np.log2(b / a))
+                j2 = abs(12 * np.log2(c / b))
+                if j1 > 2 and j2 > 2:
                     cleaned_freq[i] = np.nan
 
     return cleaned_freq
 
 
-def synthesize_segment_smooth(freqs, times, sample_rate=44100):
-    total_duration = times[-1] - times[0]
-    num_samples = int(total_duration * sample_rate)
+# ── Synthesis Engines ─────────────────────────────────────────────────
 
-    sample_times = np.linspace(times[0], times[-1], num_samples)
-
-    interpolated_freqs = np.interp(sample_times, times, freqs)
-
+def _phase_from_freqs(freqs, times, sample_rate):
+    """Shared helper: interpolate frequencies and build a phase accumulator."""
+    total_dur = times[-1] - times[0]
+    n = max(int(total_dur * sample_rate), 1)
+    sample_t = np.linspace(times[0], times[-1], n)
+    interp_f = np.interp(sample_t, times, freqs)
     dt = 1.0 / sample_rate
-    phase = np.cumsum(2 * np.pi * interpolated_freqs * dt)
+    phase = np.cumsum(2 * np.pi * interp_f * dt)
+    return sample_t, phase, n
+
+
+def synth_classic_808(phase, sample_times, harmonic_blend=1.0, **_):
     signal = (
-        np.sin(phase) +
-        0.4 * np.sin(2 * phase) +
-        0.2 * np.sin(3 * phase) +
-        0.3 * np.sin(phase / 2)
+        np.sin(phase)
+        + (0.4 * harmonic_blend) * np.sin(2 * phase)
+        + (0.2 * harmonic_blend) * np.sin(3 * phase)
+        + (0.3 * harmonic_blend) * np.sin(phase / 2)
+    )
+    return np.tanh(signal * 1.2)
+
+
+def synth_sine_sub(phase, sample_times=None, **_):
+    return np.sin(phase) + 0.05 * np.sin(2 * phase)
+
+
+def synth_acid(phase, sample_times, **_):
+    sawtooth = 2.0 * (phase / (2 * np.pi) % 1.0) - 1.0
+    dur = max(sample_times[-1] - sample_times[0], 0.001)
+    t_n = (sample_times - sample_times[0]) / dur
+    brightness = np.exp(-3 * t_n) * 0.7 + 0.3
+    signal = sawtooth * brightness + np.sin(phase) * (1 - brightness)
+    signal += 0.3 * np.sin(2 * phase) * np.exp(-5 * t_n)
+    return np.tanh(signal * 1.5)
+
+
+def synth_pluck(phase, sample_times, **_):
+    dur = max(sample_times[-1] - sample_times[0], 0.001)
+    t_n = (sample_times - sample_times[0]) / dur
+    return (
+        np.sin(phase) * np.exp(-2 * t_n)
+        + 0.5 * np.sin(2 * phase) * np.exp(-4 * t_n)
+        + 0.3 * np.sin(3 * phase) * np.exp(-6 * t_n)
+        + 0.15 * np.sin(4 * phase) * np.exp(-8 * t_n)
     )
 
-    signal = np.tanh(signal * 1.2)
 
-    return signal
+SYNTH_MODES = {
+    'classic_808': synth_classic_808,
+    'sine_sub':    synth_sine_sub,
+    'acid':        synth_acid,
+    'pluck':       synth_pluck,
+}
+
+
+def synthesize_segment(freqs, times, sample_rate=44100, mode='classic_808', harmonic_blend=1.0):
+    """Synthesize a single voiced segment with the chosen engine."""
+    if len(freqs) < 2 or (times[-1] - times[0]) <= 0:
+        return np.array([])
+    sample_t, phase, n = _phase_from_freqs(freqs, times, sample_rate)
+    engine = SYNTH_MODES.get(mode, synth_classic_808)
+    return engine(phase, sample_t, harmonic_blend=harmonic_blend)
+
 
 def apply_smooth_envelope(audio, attack_time=0.05, release_time=0.2, sample_rate=44100):
     envelope = np.ones(len(audio))
-
-    attack_samples = int(attack_time * sample_rate)
-    release_samples = int(release_time * sample_rate)
-
-    if attack_samples > 0 and attack_samples < len(audio):
-        envelope[:attack_samples] = np.linspace(0, 1, attack_samples)
-
-    if release_samples > 0 and release_samples < len(audio):
-        envelope[-release_samples:] = np.linspace(1, 0, release_samples)
-
+    att = int(attack_time * sample_rate)
+    rel = int(release_time * sample_rate)
+    if 0 < att < len(audio):
+        envelope[:att] = np.linspace(0, 1, att)
+    if 0 < rel < len(audio):
+        envelope[-rel:] = np.linspace(1, 0, rel)
     return audio * envelope
 
+
 def merge_close_segments(segments, times, max_gap=0.1):
-    if len(segments) == 0:
+    if not segments:
         return segments
-
     merged = []
-    current_start, current_end = segments[0]
-
-    for i in range(1, len(segments)):
-        next_start, next_end = segments[i]
-        gap = times[next_start] - times[current_end - 1]
-
-        if gap < max_gap:
-            current_end = next_end
+    cs, ce = segments[0]
+    for ns, ne in segments[1:]:
+        if times[ns] - times[ce - 1] < max_gap:
+            ce = ne
         else:
-            merged.append((current_start, current_end))
-            current_start, current_end = next_start, next_end
-
-    merged.append((current_start, current_end))
-
+            merged.append((cs, ce))
+            cs, ce = ns, ne
+    merged.append((cs, ce))
     return merged
 
-def generate_audio(time, frequency, confidence, job_id, DIR):
 
-    output_sr = 44100
+# ── Main Audio Generation ─────────────────────────────────────────────
+
+def generate_audio(time, frequency, confidence, job_id, DIR, params=None):
+    if params is None:
+        params = {}
+
+    mode          = params.get('synth_mode', 'classic_808')
+    octave_shift  = int(params.get('octave_shift', 1))
+    attack_ms     = int(params.get('attack_ms', 50))
+    release_ms    = int(params.get('release_ms', 200))
+    harmony       = params.get('harmony', False)
+    do_bpm_quant  = params.get('quantize_bpm', False)
+    detected_bpm  = params.get('detected_bpm')
+    harmonic_blend = float(params.get('harmonic_blend', 1.0))
+
+    output_sr    = 44100
+    attack_t     = attack_ms / 1000.0
+    release_t    = release_ms / 1000.0
+    shift_factor = 2 ** octave_shift          # 2, 4, or 8
+
     total_duration = time[-1] + 1.0
     output_audio = np.zeros(int(total_duration * output_sr))
 
+    # voiced segments
     voiced_mask = confidence > 0.4
-    voiced_segments = []
-    start_idx = None
-
+    segs, si = [], None
     for i in range(len(voiced_mask)):
-        if voiced_mask[i] and start_idx is None:
-            start_idx = i
-        elif not voiced_mask[i] and start_idx is not None:
-            voiced_segments.append((start_idx, i))
-            start_idx = None
+        if voiced_mask[i] and si is None:
+            si = i
+        elif not voiced_mask[i] and si is not None:
+            segs.append((si, i)); si = None
+    if si is not None:
+        segs.append((si, len(voiced_mask)))
 
-    if start_idx is not None:
-        voiced_segments.append((start_idx, len(voiced_mask)))
+    segs = merge_close_segments(segs, time, max_gap=0.1)
 
-    voiced_segments = merge_close_segments(voiced_segments, time, max_gap=0.1)
-
-    bass_count = 0
-    skipped_count = 0
-
-    for seg_start, seg_end in voiced_segments:
-        segment_duration = time[seg_end - 1] - time[seg_start]
-
-        if segment_duration < 0.15:
-            skipped_count += 1
+    for seg_s, seg_e in segs:
+        if time[seg_e - 1] - time[seg_s] < 0.15:
             continue
 
-        segment_freqs = frequency[seg_start:seg_end]
-        segment_times = time[seg_start:seg_end]
-
-        valid_mask = ~np.isnan(segment_freqs)
-        segment_freqs = segment_freqs[valid_mask]
-        segment_times = segment_times[valid_mask]
-
-        if len(segment_freqs) == 0:
+        seg_f = frequency[seg_s:seg_e]
+        seg_t = time[seg_s:seg_e]
+        vm = ~np.isnan(seg_f)
+        seg_f, seg_t = seg_f[vm], seg_t[vm]
+        if len(seg_f) < 2:
             continue
 
-        shifted_freqs = segment_freqs / 2
-        audio_segment = synthesize_segment_smooth(shifted_freqs, segment_times, output_sr)
-        bass_count += 1
+        # BPM quantization
+        if do_bpm_quant and detected_bpm:
+            seg_t = quantize_timing(seg_t, detected_bpm)
 
-        audio_segment = apply_smooth_envelope(audio_segment, sample_rate=output_sr)
+        shifted = seg_f / shift_factor
 
-        note_start = segment_times[0]
-        start_sample = int(note_start * output_sr)
-        end_sample = start_sample + len(audio_segment)
+        # main voice
+        audio_seg = synthesize_segment(shifted, seg_t, output_sr, mode=mode, harmonic_blend=harmonic_blend)
+        if len(audio_seg) == 0:
+            continue
+        audio_seg = apply_smooth_envelope(audio_seg, attack_t, release_t, output_sr)
 
+        # optional harmony (perfect fifth above)
+        if harmony:
+            harm_f = shifted * (2 ** (7.0 / 12.0))
+            harm_a = synthesize_segment(harm_f, seg_t, output_sr, mode=mode, harmonic_blend=harmonic_blend)
+            if len(harm_a) == len(audio_seg):
+                harm_a = apply_smooth_envelope(harm_a, attack_t, release_t, output_sr)
+                audio_seg = audio_seg * 0.7 + harm_a * 0.3
+
+        start_sample = int(seg_t[0] * output_sr)
+        end_sample = start_sample + len(audio_seg)
         if end_sample <= len(output_audio):
-            output_audio[start_sample:end_sample] += audio_segment * 0.6
+            output_audio[start_sample:end_sample] += audio_seg * 0.6
 
-    max_val = np.abs(output_audio).max()
-    if max_val > 0:
-        output_audio = output_audio / max_val * 0.9
+    mx = np.abs(output_audio).max()
+    if mx > 0:
+        output_audio = output_audio / mx * 0.9
 
-    wavfile.write(f"{DIR}/fluxed-{job_id}.wav", output_sr, (output_audio * 32767).astype(np.int16))
+    wavfile.write(f"{DIR}/fluxed-{job_id}.wav", output_sr,
+                  (output_audio * 32767).astype(np.int16))
+
