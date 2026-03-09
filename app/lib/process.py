@@ -1,3 +1,4 @@
+import json
 import librosa
 import crepe
 import numpy as np
@@ -375,3 +376,29 @@ def generate_audio(time, frequency, confidence, job_id, DIR, params=None):
     wavfile.write(f"{DIR}/fluxed-{job_id}.wav", output_sr,
                   (output_audio * 32767).astype(np.int16))
 
+
+# ── Pitch-Data Serialisation (for frontend visualisation) ─────────────
+
+def save_pitch_data(time, raw_freq, cleaned_freq, confidence,
+                    detected_key, detected_bpm, job_id, DIR):
+    max_pts = 800
+    n = len(time)
+    idx = np.linspace(0, n - 1, min(n, max_pts), dtype=int) if n > max_pts else np.arange(n)
+
+    def _list(arr):
+        return [None if (np.isnan(v) if not isinstance(v, (type(None),)) else True)
+                else round(float(v), 2) for v in arr[idx]]
+
+    data = {
+        'time':              [round(float(v), 4) for v in time[idx]],
+        'raw_frequency':     _list(raw_freq),
+        'cleaned_frequency': _list(cleaned_freq),
+        'confidence':        [round(float(v), 3) for v in confidence[idx]],
+        'detected_key':      detected_key,
+        'detected_bpm':      round(detected_bpm, 1) if detected_bpm else None,
+    }
+
+    path = f"{DIR}/pitch-{job_id}.json"
+    with open(path, 'w') as f:
+        json.dump(data, f)
+    return path
