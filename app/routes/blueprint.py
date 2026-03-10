@@ -1,6 +1,7 @@
+import re
 import uuid
 import os
-from fastapi import APIRouter, UploadFile, File, HTTPException
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from rq import Queue
 from rq.job import Job
@@ -18,6 +19,7 @@ ALLOWED_EXTENSIONS = Config.ALLOWED_EXTENSIONS
 
 def _safe_filename(filename: str) -> str:
     filename = os.path.basename(filename)
+    filename = re.sub(r'[^a-zA-Z0-9._-]', '_', filename)
     return filename or 'upload'
 
 
@@ -36,12 +38,33 @@ def health_check():
 
 @router.post("/upload-audio", status_code=202)
 @limiter.limit(Config.RATELIMIT_UPLOAD)
-async def analyze_audio(file: UploadFile = File(...)):
+async def analyze_audio(
+    file: UploadFile = File(...),
+    synth_mode: str = Form("classic_808"),
+    quality: str = Form("fast"),
+    octave_shift: int = Form(1),
+    attack_ms: int = Form(50),
+    release_ms: int = Form(200),
+    quantize_key: str = Form("false"),
+    quantize_bpm: str = Form("false"),
+    harmony: str = Form("false"),
+):
     if not file.filename or not allowed_file(file.filename):
         raise HTTPException(
             status_code=400,
             detail=f"Invalid file type. Allowed: {', '.join(ALLOWED_EXTENSIONS)}",
         )
+
+    params = {
+        'synth_mode':   synth_mode,
+        'quality':      quality,
+        'octave_shift': octave_shift,
+        'attack_ms':    attack_ms,
+        'release_ms':   release_ms,
+        'quantize_key': quantize_key == 'true',
+        'quantize_bpm': quantize_bpm == 'true',
+        'harmony':      harmony == 'true',
+    }
 
     job_id = uuid.uuid4().hex
     filename = _safe_filename(file.filename)
@@ -51,7 +74,11 @@ async def analyze_audio(file: UploadFile = File(...)):
     with open(input_path, 'wb') as f:
         f.write(contents)
 
-    job = q.enqueue(process_audio_job, args=(input_path,), meta={"input_path": input_path})
+    job = q.enqueue(
+        process_audio_job,
+        args=(input_path, params),
+        meta={"input_path": input_path},
+    )
 
     return {"job_id": job.id}
 
@@ -75,7 +102,12 @@ def job_status(job_id: str):
     else:
         api_status = rq_status
 
-    return {"status": api_status}
+    return {
+        "status":       api_status,
+        "step":         job.meta.get('step'),
+        "detected_key": job.meta.get('detected_key'),
+        "detected_bpm": job.meta.get('detected_bpm'),
+    }
 
 
 @router.get("/jobs/{job_id}/result")
