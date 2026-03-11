@@ -1,3 +1,4 @@
+import json
 import re
 import uuid
 import os
@@ -129,3 +130,20 @@ def job_result(job_id: str):
         media_type='audio/wav',
         headers={"Content-Disposition": f'inline; filename="processed_{job_id}.wav"'},
     )
+
+
+@router.get("/jobs/{job_id}/pitch-data")
+def pitch_data(job_id: str):
+    try:
+        job = Job.fetch(job_id, connection=redis_conn)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    pitch_path = job.meta.get('pitch_data_path')
+    if not pitch_path or not os.path.exists(pitch_path):
+        raise HTTPException(status_code=404, detail="Pitch data not available")
+
+    with open(pitch_path) as f:
+        data = json.load(f)
+
+    return data
