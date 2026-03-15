@@ -2,7 +2,7 @@ import json
 import re
 import uuid
 import os
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from rq import Queue
 from rq.job import Job
@@ -28,6 +28,8 @@ def allowed_file(filename: str) -> bool:
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
+# ── Health ────────────────────────────────────────────────────────────
+
 @router.get("/health")
 def health_check():
     try:
@@ -37,11 +39,15 @@ def health_check():
         return JSONResponse({"status": "unhealthy", "error": str(e)}, status_code=503)
 
 
+# ── Upload ────────────────────────────────────────────────────────────
+
 @router.post("/upload-audio", status_code=202)
 @limiter.limit(Config.RATELIMIT_UPLOAD)
 async def analyze_audio(
+    request: Request,
     file: UploadFile = File(...),
     synth_mode: str = Form("classic_808"),
+    track_type: str = Form("bass"),
     quality: str = Form("fast"),
     octave_shift: int = Form(1),
     attack_ms: int = Form(50),
@@ -58,6 +64,7 @@ async def analyze_audio(
 
     params = {
         'synth_mode':   synth_mode,
+        'track_type':   track_type,
         'quality':      quality,
         'octave_shift': octave_shift,
         'attack_ms':    attack_ms,
@@ -83,6 +90,8 @@ async def analyze_audio(
 
     return {"job_id": job.id}
 
+
+# ── Job status ────────────────────────────────────────────────────────
 
 @router.get("/jobs/{job_id}")
 def job_status(job_id: str):
@@ -111,6 +120,8 @@ def job_status(job_id: str):
     }
 
 
+# ── Job result (audio file) ──────────────────────────────────────────
+
 @router.get("/jobs/{job_id}/result")
 def job_result(job_id: str):
     try:
@@ -131,6 +142,8 @@ def job_result(job_id: str):
         headers={"Content-Disposition": f'inline; filename="processed_{job_id}.wav"'},
     )
 
+
+# ── Pitch contour data (JSON) ────────────────────────────────────────
 
 @router.get("/jobs/{job_id}/pitch-data")
 def pitch_data(job_id: str):
