@@ -23,7 +23,7 @@ class Config:
     
     RQ_QUEUE_NAME = os.getenv('RQ_QUEUE_NAME', 'audio')
 
-    DEBUG = False
+    DEBUG = os.getenv('DEBUG', 'false').lower() in ('true', '1', 'yes')
     
     def __init__(self) -> None:
         if not self.DEBUG and not self.SECRET_KEY:
