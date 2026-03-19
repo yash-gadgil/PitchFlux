@@ -13,9 +13,18 @@ import {
 import { cn } from "@/lib/utils";
 import Button from "./button";
 import Waveform from "./waveform";
-import { useUploadAudio, useJob } from "../../hooks/audio";
+import SynthControls from "./synth-controls";
+import {
+  useUploadAudio,
+  useJob,
+  buildUploadForm,
+} from "../../hooks/audio";
 import { fetchResultAsObjectUrl } from "../../lib/fetchResultBlob";
 import { convertBlobToWavFile } from "../../lib/wavConversion";
+import {
+  DEFAULT_SYNTH_PARAMS,
+  type SynthParams,
+} from "../../lib/types";
 import Loader from "../kokonutui/loader";
 
 export default function AudioRecorder() {
@@ -33,6 +42,9 @@ export default function AudioRecorder() {
 
   const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // synthesis parameters
+  const [synthParams, setSynthParams] = useState<SynthParams>(DEFAULT_SYNTH_PARAMS);
 
   // recording timer
   const [isRecActive, setIsRecActive] = useState(false);
@@ -116,8 +128,7 @@ export default function AudioRecorder() {
         );
       }
 
-      const formData = new FormData();
-      formData.append("file", file);
+      const formData = buildUploadForm(file, synthParams);
 
       upload.mutate(formData, {
         onSuccess: (data) => {
@@ -343,13 +354,20 @@ export default function AudioRecorder() {
               )}
             </AnimatePresence>
 
-            {/* ═══════ FLUX / RE-FLUX ═══════ */}
+            {/* ═══════ SYNTH CONTROLS + FLUX / RE-FLUX ═══════ */}
             {currentUrl && !isProcessing && (
               <motion.div
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: 0.05 }}
+                className="space-y-4"
               >
+                <SynthControls
+                  params={synthParams}
+                  onChange={setSynthParams}
+                  disabled={isProcessing}
+                />
+
                 <Button
                   onClick={handleFluxify}
                   variant="primary"
