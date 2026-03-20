@@ -25,7 +25,7 @@ import {
   DEFAULT_SYNTH_PARAMS,
   type SynthParams,
 } from "../../lib/types";
-import Loader from "../kokonutui/loader";
+import ProgressSteps from "./progress-steps";
 
 export default function AudioRecorder() {
   // ── core state ─────────────────────────────────────────────────────
@@ -390,7 +390,7 @@ export default function AudioRecorder() {
                   exit={{ opacity: 0 }}
                   className="flex flex-col items-center gap-4 py-4"
                 >
-                  <Loader />
+                  <ProgressSteps currentStep={jobQuery.data?.step ?? null} />
                 </motion.div>
               )}
             </AnimatePresence>
