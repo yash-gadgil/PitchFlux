@@ -17,6 +17,7 @@ import SynthControls from "./synth-controls";
 import {
   useUploadAudio,
   useJob,
+  usePitchData,
   buildUploadForm,
 } from "../../hooks/audio";
 import { fetchResultAsObjectUrl } from "../../lib/fetchResultBlob";
@@ -36,7 +37,9 @@ export default function AudioRecorder() {
 
   const upload = useUploadAudio();
   const [jobId, setJobId] = useState<string | null>(null);
+  const [completedJobId, setCompletedJobId] = useState<string | null>(null);
   const jobQuery = useJob(jobId ?? undefined);
+  const pitchQuery = usePitchData(completedJobId ?? undefined);
   const [fluxedUrl, setFluxedUrl] = useState<string | null>(null);
   const [fluxedFilename, setFluxedFilename] = useState<string | null>(null);
 
@@ -74,6 +77,7 @@ export default function AudioRecorder() {
         const { url, filename } = await fetchResultAsObjectUrl(finishedId);
         setFluxedUrl(url);
         setFluxedFilename(filename ?? `processed-${finishedId}.wav`);
+        setCompletedJobId(finishedId);
         setJobId(null);
       } catch (err) {
         console.error("Failed to fetch result:", err);
@@ -133,6 +137,7 @@ export default function AudioRecorder() {
       upload.mutate(formData, {
         onSuccess: (data) => {
           setJobId(data.job_id);
+          setCompletedJobId(null);
           setFluxedUrl(null);
           setFluxedFilename(null);
         },
@@ -156,12 +161,14 @@ export default function AudioRecorder() {
     setFileName(file.name.replace(/[^\w .\-_()]/g, "_").slice(0, 200));
     setFluxedUrl(null);
     setFluxedFilename(null);
+    setCompletedJobId(null);
   }, []);
 
   function handleReset() {
     setCurrentUrl(null);
     setFileName(null);
     setJobId(null);
+    setCompletedJobId(null);
     setFluxedUrl(null);
     setFluxedFilename(null);
     setIsRecActive(false);
@@ -391,6 +398,20 @@ export default function AudioRecorder() {
                   className="flex flex-col items-center gap-4 py-4"
                 >
                   <ProgressSteps currentStep={jobQuery.data?.step ?? null} />
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* ═══════ PITCH CONTOUR ═══════ */}
+            <AnimatePresence>
+              {pitchQuery.data && !isProcessing && (
+                <motion.div
+                  key="pitch-contour"
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                >
+                  <PitchContour data={pitchQuery.data} />
                 </motion.div>
               )}
             </AnimatePresence>

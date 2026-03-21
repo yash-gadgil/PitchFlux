@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import type { JobStatus, SynthParams, UploadResponse } from "../lib/types";
+import type { JobStatus, PitchData, SynthParams, UploadResponse } from "../lib/types";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:5001";
 
@@ -57,6 +57,24 @@ export function useJob(jobId?: string) {
       const status = query.state.data?.status;
       return status === "pending" || status === "processing" ? 1500 : false;
     },
+    retry: false,
+  });
+}
+
+// ── Pitch data ───────────────────────────────────────────────────────
+
+async function fetchPitchData(jobId: string): Promise<PitchData> {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}/pitch-data`);
+  if (!res.ok) throw new Error("Pitch data not available");
+  return res.json();
+}
+
+export function usePitchData(jobId?: string) {
+  return useQuery({
+    queryKey: ["pitch-data", jobId],
+    queryFn: () => fetchPitchData(jobId!),
+    enabled: !!jobId,
+    staleTime: Infinity,
     retry: false,
   });
 }

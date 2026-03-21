@@ -24,6 +24,15 @@ export type SynthParams = {
   harmony: boolean;
 };
 
+export type PitchData = {
+  time: number[];
+  raw_frequency: (number | null)[];
+  cleaned_frequency: (number | null)[];
+  confidence: number[];
+  detected_key: string | null;
+  detected_bpm: number | null;
+};
+
 export const DEFAULT_SYNTH_PARAMS: SynthParams = {
   track_type: "bass",
   quality: "fast",
