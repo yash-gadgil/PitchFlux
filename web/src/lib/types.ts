@@ -33,6 +33,13 @@ export type PitchData = {
   detected_bpm: number | null;
 };
 
+export type HistoryEntry = {
+  jobId: string;
+  timestamp: number;
+  fileName: string;
+  synthMode: string;
+};
+
 export const DEFAULT_SYNTH_PARAMS: SynthParams = {
   track_type: "bass",
   quality: "fast",
